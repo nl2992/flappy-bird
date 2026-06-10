@@ -59,16 +59,46 @@
   window.addEventListener("resize", resize);
   resize();
 
-  // ---- Game constants ----
-  const GRAVITY = 0.45;
-  const FLAP = -7.6;
+  // ---- Game constants ---- (tuned slower & more forgiving)
+  const GRAVITY = 0.30;
+  const FLAP = -6.6;
   const PIPE_W = 60;
-  const PIPE_GAP = 160;
-  const PIPE_INTERVAL = 100; // frames between pipes
-  const PIPE_SPEED = 2.4;
+  const PIPE_GAP = 185;
+  const PIPE_INTERVAL = 135; // frames between pipes
+  const PIPE_SPEED = 1.7;
   const GROUND_H = 90;
   const BIRD_X = 90;
   const BIRD_R = 14;
+
+  // ---- Sound (Web Audio, generated — no files) ----
+  let audioCtx = null;
+  function ensureAudio() {
+    if (!audioCtx) {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (AC) audioCtx = new AC();
+    }
+    if (audioCtx && audioCtx.state === "suspended") audioCtx.resume();
+  }
+  function tone(freq, dur, type, vol, slideTo) {
+    if (!audioCtx) return;
+    const t = audioCtx.currentTime;
+    const osc = audioCtx.createOscillator();
+    const gain = audioCtx.createGain();
+    osc.type = type || "square";
+    osc.frequency.setValueAtTime(freq, t);
+    if (slideTo) osc.frequency.exponentialRampToValueAtTime(slideTo, t + dur);
+    gain.gain.setValueAtTime(vol || 0.15, t);
+    gain.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    osc.connect(gain).connect(audioCtx.destination);
+    osc.start(t);
+    osc.stop(t + dur);
+  }
+  const sfx = {
+    flap:  () => tone(420, 0.12, "square", 0.12, 620),
+    score: () => { tone(660, 0.09, "square", 0.14); setTimeout(() => tone(880, 0.10, "square", 0.14), 80); },
+    hit:   () => tone(180, 0.16, "sawtooth", 0.20, 90),
+    die:   () => { tone(300, 0.18, "triangle", 0.16, 120); setTimeout(() => tone(160, 0.30, "triangle", 0.16, 70), 120); },
+  };
 
   // ---- State ----
   const STATE = { READY: 0, PLAY: 1, DEAD: 2 };
@@ -97,8 +127,10 @@
     if (state === STATE.READY) {
       state = STATE.PLAY;
       bird.vy = FLAP;
+      sfx.flap();
     } else if (state === STATE.PLAY) {
       bird.vy = FLAP;
+      sfx.flap();
     } else if (state === STATE.DEAD) {
       // small delay guard so the death tap doesn't instantly restart
       if (frame - deadAt > 15) {
@@ -109,12 +141,18 @@
   }
 
   let deadAt = 0;
+  let isNewBest = false;
+  let panelT = 0; // 0..1 game-over panel animation
   function die() {
     if (state !== STATE.PLAY) return;
     state = STATE.DEAD;
     deadAt = frame;
     flash = 6;
-    if (score > best) {
+    panelT = 0;
+    sfx.hit();
+    setTimeout(() => sfx.die(), 120);
+    isNewBest = score > best;
+    if (isNewBest) {
       best = score;
       localStorage.setItem("flappyBest", String(best));
     }
@@ -123,6 +161,7 @@
   // ---- Input ----
   function onInput(e) {
     e.preventDefault();
+    ensureAudio();
     flap();
   }
   window.addEventListener("mousedown", onInput);
@@ -130,6 +169,7 @@
   window.addEventListener("keydown", function (e) {
     if (e.code === "Space" || e.code === "ArrowUp" || e.code === "Enter") {
       e.preventDefault();
+      ensureAudio();
       flap();
     }
   });
@@ -158,6 +198,7 @@
         if (!p.passed && p.x + PIPE_W < BIRD_X) {
           p.passed = true;
           score++;
+          sfx.score();
         }
         // collision
         const inX = BIRD_X + BIRD_R > p.x && BIRD_X - BIRD_R < p.x + PIPE_W;
@@ -181,6 +222,7 @@
     }
 
     if (state === STATE.DEAD) {
+      if (panelT < 1) panelT = Math.min(1, panelT + 0.08);
       // bird falls to the ground
       if (bird.y + BIRD_R < H - GROUND_H) {
         bird.vy += GRAVITY;
@@ -315,20 +357,119 @@
       if (best > 0) drawText("Best: " + best, W / 2, 270, 22, "#fff", "#555");
     }
     if (state === STATE.DEAD) {
-      // panel
-      const pw = 240, ph = 150, px = (W - pw) / 2, py = 200;
-      ctx.fillStyle = "rgba(222,216,149,0.97)";
-      roundRect(px, py, pw, ph, 12);
-      ctx.fill();
-      ctx.strokeStyle = "#b5a95c";
-      ctx.lineWidth = 4;
-      roundRect(px, py, pw, ph, 12);
-      ctx.stroke();
-      drawText("Game Over", W / 2, py + 32, 30, "#e8732c", "#7a3a14");
-      drawText("Score  " + score, W / 2, py + 78, 22, "#5a4a1a", null);
-      drawText("Best  " + best, W / 2, py + 110, 22, "#5a4a1a", null);
-      drawText("Tap to play again", W / 2, py + ph + 36, 20, "#fff", "#555");
+      drawText("Game Over", W / 2, 150, 34, "#fff", "#7a3a14");
+
+      // animated panel: ease-out slide up + fade
+      const ease = 1 - Math.pow(1 - panelT, 3);
+      const pw = 250, ph = 150, px = (W - pw) / 2;
+      const py = 215 + (1 - ease) * 40;
+      ctx.save();
+      ctx.globalAlpha = ease;
+      ctx.fillStyle = "rgba(222,216,149,0.98)";
+      roundRect(px, py, pw, ph, 12); ctx.fill();
+      ctx.strokeStyle = "#b5a95c"; ctx.lineWidth = 4;
+      roundRect(px, py, pw, ph, 12); ctx.stroke();
+
+      // medal (left side)
+      const medal = getMedal(score);
+      const mx = px + 52, my = py + ph / 2;
+      if (medal) {
+        drawMedal(mx, my, medal);
+      } else {
+        // empty socket
+        ctx.fillStyle = "#c9bd78";
+        ctx.beginPath(); ctx.arc(mx, my, 30, 0, Math.PI * 2); ctx.fill();
+      }
+      ctx.fillStyle = "#7a6a2a";
+      ctx.font = "bold 12px 'Segoe UI', sans-serif";
+      ctx.textAlign = "center";
+      ctx.fillText("MEDAL", mx, py + ph - 14);
+
+      // scores (right side)
+      const rx = px + pw - 80;
+      ctx.textAlign = "right";
+      ctx.fillStyle = "#e8732c";
+      ctx.font = "bold 15px 'Segoe UI', sans-serif";
+      ctx.fillText("SCORE", rx + 60, py + 34);
+      ctx.fillStyle = "#5a4a1a";
+      ctx.font = "bold 30px 'Segoe UI', sans-serif";
+      ctx.fillText(String(score), rx + 60, py + 58);
+      ctx.fillStyle = "#e8732c";
+      ctx.font = "bold 15px 'Segoe UI', sans-serif";
+      ctx.fillText("BEST", rx + 60, py + 96);
+      ctx.fillStyle = "#5a4a1a";
+      ctx.font = "bold 30px 'Segoe UI', sans-serif";
+      ctx.fillText(String(best), rx + 60, py + 120);
+      ctx.restore();
+
+      // NEW BEST badge (pulses)
+      if (isNewBest && score > 0 && panelT >= 1) {
+        const pulse = 1 + Math.sin(frame / 6) * 0.08;
+        ctx.save();
+        ctx.translate(rx - 4, py + 70);
+        ctx.rotate(-0.15);
+        ctx.scale(pulse, pulse);
+        ctx.fillStyle = "#e83b3b";
+        roundRect(-22, -9, 44, 18, 4); ctx.fill();
+        ctx.fillStyle = "#fff";
+        ctx.font = "bold 11px 'Segoe UI', sans-serif";
+        ctx.textAlign = "center"; ctx.textBaseline = "middle";
+        ctx.fillText("NEW!", 0, 1);
+        ctx.restore();
+      }
+
+      drawText("Tap to play again", W / 2, py + ph + 40, 20, "#fff", "#555");
     }
+  }
+
+  function getMedal(s) {
+    if (s >= 30) return "platinum";
+    if (s >= 20) return "gold";
+    if (s >= 10) return "silver";
+    if (s >= 5)  return "bronze";
+    return null;
+  }
+
+  function drawMedal(x, y, type) {
+    const colors = {
+      bronze:   ["#cd7f32", "#a85f1f", "#e8a05a"],
+      silver:   ["#c0c0c0", "#909090", "#e8e8e8"],
+      gold:     ["#f5c518", "#c89a10", "#fff08a"],
+      platinum: ["#9fe8ff", "#5fb8d8", "#eaffff"],
+    };
+    const c = colors[type];
+    // rim
+    ctx.fillStyle = c[1];
+    ctx.beginPath(); ctx.arc(x, y, 30, 0, Math.PI * 2); ctx.fill();
+    // face
+    ctx.fillStyle = c[0];
+    ctx.beginPath(); ctx.arc(x, y, 25, 0, Math.PI * 2); ctx.fill();
+    // highlight
+    ctx.fillStyle = c[2];
+    ctx.beginPath(); ctx.arc(x - 7, y - 7, 9, 0, Math.PI * 2); ctx.fill();
+    // star
+    ctx.fillStyle = "rgba(255,255,255,0.85)";
+    drawStar(x, y, 5, 11, 5);
+    // rotating shine
+    const a = frame / 14;
+    const sx = x + Math.cos(a) * 18, sy = y + Math.sin(a) * 18;
+    ctx.fillStyle = "rgba(255,255,255,0.9)";
+    ctx.beginPath(); ctx.arc(sx, sy, 2.5, 0, Math.PI * 2); ctx.fill();
+  }
+
+  function drawStar(cx, cy, spikes, outer, inner) {
+    let rot = -Math.PI / 2;
+    const step = Math.PI / spikes;
+    ctx.beginPath();
+    ctx.moveTo(cx + Math.cos(rot) * outer, cy + Math.sin(rot) * outer);
+    for (let i = 0; i < spikes; i++) {
+      rot += step;
+      ctx.lineTo(cx + Math.cos(rot) * inner, cy + Math.sin(rot) * inner);
+      rot += step;
+      ctx.lineTo(cx + Math.cos(rot) * outer, cy + Math.sin(rot) * outer);
+    }
+    ctx.closePath();
+    ctx.fill();
   }
 
   function roundRect(x, y, w, h, r) {
